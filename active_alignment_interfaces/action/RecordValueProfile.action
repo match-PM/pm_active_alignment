@@ -1,0 +1,11 @@
+string topic_name
+JointScan[] joints
+# Base output directory; empty uses active_alignment_skills package share.
+string rsap_path
+---
+bool success
+string message
+string result_path
+uint64 recorded_points
+---
+float32 progress

@@ -30,7 +30,7 @@
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
-  <exec_depend>urdf_parser_py</exec_depend>
+  <exec_depend>urdfdom_py</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

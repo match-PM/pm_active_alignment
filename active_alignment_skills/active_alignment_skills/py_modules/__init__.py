@@ -1,1 +1,1 @@
-"""Robot controller and objective adapters."""
+"""Robot controller, objective, and value recording adapters."""

@@ -18,10 +18,13 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/JointAlign.msg"
   "msg/AlignTopic.msg"
   "msg/JointAlignmentResult.msg"
+  "msg/Float64Stamped.msg"
+  "msg/JointScan.msg"
+  "action/RecordValueProfile.action"
   "action/ActiveAlignment.action"
   "action/ActiveAlign.action"
   "action/RunAlignmentBatch.action"
-  DEPENDENCIES geometry_msgs 
+  DEPENDENCIES geometry_msgs std_msgs
 )
 
 if(BUILD_TESTING)

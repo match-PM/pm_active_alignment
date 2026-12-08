@@ -24,6 +24,7 @@ setup(
 
     entry_points={
         'console_scripts': [
+            'value_scan_node = active_alignment_skills.value_scan_node:main',
             'active_alignment_skill_node = active_alignment_skills.active_alignment_skill_node:main',
             'dummy_value_publisher = active_alignment_skills.dummy_value_publisher:main'
         ],

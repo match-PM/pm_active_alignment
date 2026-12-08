@@ -21,6 +21,7 @@ class JointLimitFetcher:
         self.joint_limits: dict[str, tuple[float, float]] = {}
         self.joint_to_controller: dict[str, dict[str, str]] = {}  # {joint: {"name": str, "type": str}}
         self._urdf: URDF | None = None
+        self.controller_states: dict[str, str] = {}
 
         # ROS2 service clients
         self.robot_description_client = self.node.create_client(
@@ -63,7 +64,8 @@ class JointLimitFetcher:
             if joint.limit:
                 lower = getattr(joint.limit, 'lower', float('nan'))
                 upper = getattr(joint.limit, 'upper', float('nan'))
-                if lower is not float('nan') and upper is not float('nan'):
+                if (lower is not None and upper is not None
+                        and np.isfinite(lower) and np.isfinite(upper)):
                     limits[joint.name] = (lower, upper)
                 else:
                     continue
@@ -93,6 +95,7 @@ class JointLimitFetcher:
             return
 
         mapping = {}
+        self.controller_states = {ctrl.name: ctrl.state for ctrl in response.controller}
         for ctrl in response.controller:
             controller_name = ctrl.name
             controller_type = ctrl.type
@@ -104,6 +107,12 @@ class JointLimitFetcher:
                 }
 
         self.joint_to_controller = mapping
+
+    def get_joint_type(self, joint_name: str) -> str:
+        """Return the URDF joint type after updating joint limits."""
+        if self._urdf is None:
+            raise ValueError('Robot description has not been loaded.')
+        return self._urdf.joint_map[joint_name].type
 
     # ------------------------------------------------------------
     #  QUERY FUNCTIONS

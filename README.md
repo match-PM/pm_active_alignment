@@ -506,3 +506,89 @@ Format: `[x0, x1, ..., xN, eval_value]`
 - **ROS2 Dokumentation**: https://docs.ros.org/en/humble/
 - **scipy.optimize.minimize**: https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html
 - **Joint Trajectory Controller**: https://github.com/ros-controls/ros2_controllers
+
+## Cartesian value profiles
+
+Start the recorder after building and sourcing the workspace:
+
+```bash
+ros2 run active_alignment_skills value_scan_node
+```
+
+The `/value_scan_node/record_value_profile` action accepts a list of relative
+joint scans. Limits are signed offsets from a single initial joint-state
+snapshot: micrometres for prismatic joints and degrees for revolute joints.
+`increment` is the number of equal intervals, not a physical step size. For
+example, `[-10, 20]` with `increment: 3` produces offsets `[-10, 0, 10, 20]`.
+Both endpoints are included; equal limits produce one unique position.
+
+```bash
+ros2 action send_goal /value_scan_node/record_value_profile \
+  active_alignment_interfaces/action/RecordValueProfile \
+  "{topic_name: /sensor/value, joints: [{joint_name: linear_joint, lower_limit_um_deg: -10.0, upper_limit_um_deg: 20.0, increment: 3}, {joint_name: rotary_joint, lower_limit_um_deg: -1.0, upper_limit_um_deg: 1.0, increment: 2}], rsap_path: /tmp/my_measurements}" \
+  --feedback
+```
+
+This example records all 12 combinations. Every involved controller reaches
+its requested configuration before measurement; controllers are commanded in
+sequence, so motion across controllers is not synchronized. Other joints in
+those controllers hold their initial positions. Only active
+`joint_trajectory_controller/JointTrajectoryController` controllers and joints
+with finite URDF position limits are supported. Requested ranges outside the
+physical limits are rejected before movement.
+
+The topic must publish **`active_alignment_interfaces/msg/Float64Stamped`**:
+
+```text
+std_msgs/Header header
+float64 data
+```
+
+Publish acquisition timestamps using the same ROS clock as the recorder,
+including consistent `use_sim_time` settings. The recorder accepts finite
+values acquired strictly after movement and settling, and rejects future
+or stale samples. A message from another package with identical fields is a
+different ROS type and must be republished using this package's interface.
+
+Results are written to `<rsap_path>/value_scans/<UTC timestamp>/`. An empty
+`rsap_path` uses the installed `active_alignment_skills` package share as the
+base directory; it must be writable. The result returns the absolute folder
+path. Each folder contains:
+
+- `measurements.csv`: one row per sample, with the grid point, measurement
+  timestamps and value, and each scanned joint's requested offset, target,
+  and actual position. Target and actual positions use ROS units (m or rad).
+- `metadata.json`: initial positions, scan specifications, units, timing
+  parameters, completed point count, status, and restoration outcome.
+
+Multiple samples at a position remain raw CSV rows for subsequent averaging
+or plotting. Actual positions are read after the sample batch, rather than
+interpolated at each sensor timestamp. CSV data is flushed after each completed
+point, and partial completed points are retained after interruption.
+
+After scanning, cancellation, or failure, the node attempts to return every
+involved controller to its captured initial configuration. Cancellation waits
+for an active trajectory to terminate before issuing return commands. A return
+failure is reported explicitly. If a trajectory's state cannot be established,
+return motion is withheld and new goals are rejected until the node is
+restarted. Progress remains below 1 until restoration and saving succeed.
+
+Node parameters:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `movement_time` | 1.0 s | Requested duration per controller trajectory |
+| `settling_time` | 0.2 s | Delay after all controllers reach a point |
+| `measurement_timeout` | 5.0 s | Maximum wait for a fresh sample batch |
+| `samples_per_position` | 1 | Measurements collected at each point |
+| `trajectory_timeout` | 30.0 s | Timeout for controller operations |
+| `service_timeout` | 5.0 s | Timeout for discovery operations |
+| `joint_state_timeout` | 5.0 s | Maximum joint-state receipt age |
+| `position_tolerance_m` | 0.000001 m | Prismatic target verification tolerance |
+| `position_tolerance_rad` | 0.001 rad | Angular target verification tolerance |
+| `max_scan_points` | 100000 | Maximum Cartesian grid size |
+
+Discovery currently uses `/controller_manager/list_controllers`,
+`/robot_state_publisher/get_parameters`, and `/joint_states`; standard ROS
+remapping can change these names. Only one scan goal is accepted at a time.
+Coordinate other clients of the same controllers externally.
