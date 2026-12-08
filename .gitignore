@@ -5,3 +5,4 @@ __pycache__/
 build/
 dist/
 /active_alignment_skills/doc/optimization_logs/
+.vscode/
