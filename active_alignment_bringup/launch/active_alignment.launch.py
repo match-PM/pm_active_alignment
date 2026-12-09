@@ -1,4 +1,4 @@
-"""Start only the optimizer, dummy publisher, and batch runner from this repository."""
+"""Start only the optimizer, dummy publisher, batch runner, and value scan node from this repository."""
 
 from pathlib import Path
 
@@ -47,6 +47,12 @@ def generate_launch_description():
             'use_sim_time': use_sim_time,
         }],
     )
+    value_scan = Node(
+        package='active_alignment_skills',
+        executable='value_scan_node',
+        output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+    )
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -59,4 +65,5 @@ def generate_launch_description():
         optimizer,
         publisher,
         batch_runner,
+        value_scan,
     ])
