@@ -144,6 +144,10 @@ bool minimize_not_maximize = true   # true: minimieren, false: maximieren
 float64 weight_factor = 1.0         # Gewichtung für Mehrfach-Ziele
 ```
 
+Jedes Topic muss `active_alignment_interfaces/msg/Float64Stamped` publizieren
+(derselbe Typ wie beim Value Scan). Der Header-Stempel ist der Messzeitpunkt:
+nur Werte, die nach Abschluss der Bewegung gemessen wurden, zählen.
+
 ### Message: `JointAlign`
 
 Spezifizierung eines Gelenks für die Optimierung:
@@ -311,8 +315,8 @@ _topics_have_new_data()             # Prüft auf neue Topic-Updates
 ```
 
 **Interne Funktionsweise:**
-1. Subscribed sich zu allen Topics in `AlignTopic[]`
-2. Speichert aktuellste Werte mit Timestamps
+1. Subscribed sich zu allen Topics in `AlignTopic[]` (`Float64Stamped`)
+2. Speichert aktuellste Werte mit Mess- und Empfangszeitpunkt
 3. Bei Abruf: Berechnet gewichtete Summe aller verfügbaren Werte
 4. Publiziert das resultierende Fehlersignal auf `/active_alignment/eval_value`
 
@@ -402,10 +406,10 @@ FramePair("YourName", "is_frame", "target_frame")
 ```
 
 **Topics:**
-- `/Test1/distance` (Float32): Translationale Abweichung
-- `/Test1/angle` (Float32): Rotationsabweichung
-- `/Test2/distance` (Float32): ...
-- `/Test2/angle` (Float32): ...
+- `/Test1/distance` (Float64Stamped): Translationale Abweichung
+- `/Test1/angle` (Float64Stamped): Rotationsabweichung
+- `/Test2/distance` (Float64Stamped): ...
+- `/Test2/angle` (Float64Stamped): ...
 - (weitere Paare analog)
 
 **Integration mit OptimizationValueManager:**

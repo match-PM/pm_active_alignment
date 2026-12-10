@@ -1,12 +1,13 @@
 """Exercise real ROS actions against fake controllers, without touching hardware.
 
-Run in an isolated ROS_DOMAIN_ID after building active_alignment_interfaces.
+The fixture uses its own ROS domain (TEST_DOMAIN_ID) so the fake robot, fake
+services and the optimizer under test can never reach a running real system.
 """
 
 from active_alignment_skills.helpers.ros_helpers import wait_future
 from active_alignment_skills.active_alignment_skill_node import ActiveAlignmentServer
 from active_alignment_skills.optimization.registry import OPTIMIZERS
-from std_msgs.msg import Float32
+from active_alignment_interfaces.msg import Float64Stamped
 from sensor_msgs.msg import JointState
 from rclpy.parameter import Parameter
 from rclpy.node import Node
@@ -33,8 +34,19 @@ import yaml
 rclpy = pytest.importorskip('rclpy')
 
 
+# Isolates every node in these tests from the default domain of a live robot.
+# Do not remove: the fake joints share names with the real hexapod.
+TEST_DOMAIN_ID = 178
+
 JOINTS = ['SP_X_Joint', 'SP_Y_Joint', 'inactive_joint']
 
+
+
+def stamped(node, value):
+    message = Float64Stamped()
+    message.header.stamp = node.get_clock().now().to_msg()
+    message.data = float(value)
+    return message
 
 class FakeRobot(Node):
     """Physical coordinates differ from normalized coordinates; one joint is inactive."""
@@ -62,7 +74,7 @@ class FakeRobot(Node):
             execute_callback=self.move, cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=self.cb)
         self.state_publisher = self.create_publisher(JointState, '/joint_states', 10)
-        self.value_publisher = self.create_publisher(Float32, '/test/cost', 10)
+        self.value_publisher = self.create_publisher(Float64Stamped, '/test/cost', 10)
         self.create_timer(0.01, self.publish, callback_group=self.cb)
 
     def description(self, request, response):
@@ -101,12 +113,12 @@ class FakeRobot(Node):
         self.state_publisher.publish(JointState(
             name=list(self.positions), position=list(self.positions.values())))
         cost = (self.positions[JOINTS[0]] - 0.3)**2 + (self.positions[JOINTS[1]] + 0.2)**2
-        self.value_publisher.publish(Float32(data=float(cost)))
+        self.value_publisher.publish(stamped(self, cost))
 
 
 @pytest.fixture
 def ros_system(tmp_path):
-    rclpy.init()
+    rclpy.init(domain_id=TEST_DOMAIN_ID)
     robot = FakeRobot()
     server = ActiveAlignmentServer(parameter_overrides=[
         Parameter('results_directory', value=str(tmp_path))])
@@ -245,8 +257,8 @@ def test_signed_objective_target_stops_every_algorithm(ros_system, tmp_path, alg
 def test_signed_target_uses_weighted_average_for_same_direction_topics(
         ros_system, tmp_path, minimize):
     _, _, client, _ = ros_system
-    publisher = client.create_publisher(Float32, '/test/other', 10)
-    timer = client.create_timer(0.01, lambda: publisher.publish(Float32(data=0.4)))
+    publisher = client.create_publisher(Float64Stamped, '/test/other', 10)
+    timer = client.create_timer(0.01, lambda: publisher.publish(stamped(client, 0.4)))
     goal = make_goal(tmp_path, 'random_search', 20,
                      objective_threshold=0.23 if minimize else -0.21)
     goal.alignment_topics = [
@@ -268,8 +280,8 @@ def test_signed_target_uses_weighted_average_for_same_direction_topics(
 def test_signed_objective_target_supports_mixed_directions(
         ros_system, tmp_path, threshold, stop_reason):
     _, _, client, _ = ros_system
-    publisher = client.create_publisher(Float32, '/test/other', 10)
-    timer = client.create_timer(0.01, lambda: publisher.publish(Float32(data=0.4)))
+    publisher = client.create_publisher(Float64Stamped, '/test/other', 10)
+    timer = client.create_timer(0.01, lambda: publisher.publish(stamped(client, 0.4)))
     goal = make_goal(tmp_path, 'random_search', 0, objective_threshold=threshold)
     goal.alignment_topics = [
         AlignTopic(topic_name='/test/cost', minimize_not_maximize=False, weight_factor=2.0),
@@ -364,8 +376,8 @@ def test_unterminated_trajectory_rejects_new_goals(ros_system, tmp_path):
 
 def test_weighted_maximization_and_minimization_are_combined_once(ros_system, tmp_path):
     robot, server, client, _ = ros_system
-    publisher = client.create_publisher(Float32, '/test/other', 10)
-    timer = client.create_timer(0.01, lambda: publisher.publish(Float32(data=0.4)))
+    publisher = client.create_publisher(Float64Stamped, '/test/other', 10)
+    timer = client.create_timer(0.01, lambda: publisher.publish(stamped(client, 0.4)))
     goal = make_goal(tmp_path, 'random_search', 0)
     goal.alignment_topics = [
         AlignTopic(topic_name='/test/cost', minimize_not_maximize=False, weight_factor=2.0),

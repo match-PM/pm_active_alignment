@@ -196,11 +196,14 @@ class ActiveAlignmentServer(Node):
                 # verification. Settling is optional; it is NOT a measurement delay.
                 interruptible_sleep(settings['wait_for_settle'], cancelled)
                 after = time.monotonic()
-                # Even with zero settling, require each topic to receive a sample
-                # after this boundary. A cached sample from a previous move cannot
-                # satisfy this read. Timeout is a limit, not a fixed waiting period.
+                after_stamp_ns = self.get_clock().now().nanoseconds
+                # Even with zero settling, require each topic to deliver a sample
+                # acquired after this boundary. A cached sample from a previous move,
+                # or one measured during motion, cannot satisfy this read. Timeout is
+                # a limit, not a fixed waiting period.
                 cost, raw = self.optimization_value_manager.wait_for_fresh(
-                    after, settings['measurement_timeout'], cancelled)
+                    after, settings['measurement_timeout'], cancelled,
+                    after_stamp_ns=after_stamp_ns)
                 metrics = {f'topic:{name}': value for name, value in raw.items()}
                 diagnostics = metrics_reader.snapshot(
                     after, settings['measurement_timeout'], cancelled)

@@ -4,7 +4,7 @@ import math
 import threading
 import time
 
-from std_msgs.msg import Float32
+from active_alignment_interfaces.msg import Float64Stamped
 
 from active_alignment_skills.optimization.base import OptimizationCancelled
 from active_alignment_skills.helpers.subscription_worker import SubscriptionWorker
@@ -20,7 +20,7 @@ class SignalVerifier:
         self.value = None
         self.received = 0.0
         self.subscription = self.node.create_subscription(
-            Float32, topic, self.receive, 10, callback_group=self.node.cb_subscriptions)
+            Float64Stamped, topic, self.receive, 10, callback_group=self.node.cb_subscriptions)
         self.worker.start()
 
     def receive(self, message):

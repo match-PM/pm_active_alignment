@@ -4,7 +4,7 @@ import math
 import threading
 import time
 
-from std_msgs.msg import Float32
+from active_alignment_interfaces.msg import Float64Stamped
 
 from ..optimization.base import OptimizationCancelled
 
@@ -24,7 +24,7 @@ class MetricsReader:
         if prefix:
             for suffix in self.SUFFIXES:
                 self.subscriptions.append(node.create_subscription(
-                    Float32, prefix.rstrip('/') + '/' + suffix,
+                    Float64Stamped, prefix.rstrip('/') + '/' + suffix,
                     lambda msg, key=suffix: self.receive(key, msg), 10,
                     callback_group=node.cb_subscriptions))
 

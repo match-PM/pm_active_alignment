@@ -4,6 +4,8 @@ import math
 import threading
 import time
 
+from active_alignment_interfaces.msg import Float64Stamped
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Float32
 
 from active_alignment_skills.optimization.base import OptimizationCancelled
@@ -33,21 +35,33 @@ class OptimizationValueManager:
                 raise ValueError('Every topic weight must be finite and positive.')
             self.topics[topic.topic_name] = (topic.weight_factor, topic.minimize_not_maximize)
         for name in self.topics:
+            # Sensor-data QoS accepts both reliable and best-effort publishers.
             self.subscriptions.append(self.node.create_subscription(
-                Float32, name, lambda msg, key=name: self._receive(key, msg), 10,
-                callback_group=self.node.cb_subscriptions))
+                Float64Stamped, name, lambda msg, key=name: self._receive(key, msg),
+                qos_profile_sensor_data, callback_group=self.node.cb_subscriptions))
 
     def _receive(self, name, msg):
+        stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
         with self.condition:
             if name in self.topics:
-                self.values[name] = (float(msg.data), time.monotonic())
+                self.values[name] = (float(msg.data), stamp, time.monotonic())
                 self.condition.notify_all()
 
-    def wait_for_fresh(self, after, timeout, cancelled=lambda: False):
-        """Wait until every objective source has a receipt newer than after.
+    def _is_fresh(self, name, after, after_stamp_ns):
+        if name not in self.values:
+            return False
+        _, stamp, received = self.values[name]
+        return received > after and (after_stamp_ns is None or stamp > after_stamp_ns)
 
-        The caller captures after when motion and optional settling have finished.
-        No fixed measurement delay is used: the condition wakes on topic updates.
+    def wait_for_fresh(self, after, timeout, cancelled=lambda: False, after_stamp_ns=None):
+        """Wait until every objective source has a sample newer than the boundary.
+
+        after is the steady-clock time at which motion and optional settling
+        finished; a sample must be received after it. When after_stamp_ns (ROS
+        clock, nanoseconds) is given, the sample's header stamp, i.e. its
+        acquisition time, must also be later, so readings taken during motion but
+        delivered late are rejected. No fixed measurement delay is used: the
+        condition wakes on topic updates.
         """
         deadline = time.monotonic() + timeout
         with self.condition:
@@ -55,8 +69,7 @@ class OptimizationValueManager:
                 if cancelled():
                     raise OptimizationCancelled('Cancelled while waiting for measurements.')
                 ready = self.topics and all(
-                    name in self.values and self.values[name][1] > after
-                    for name in self.topics)
+                    self._is_fresh(name, after, after_stamp_ns) for name in self.topics)
                 if ready:
                     raw = {name: self.values[name][0] for name in self.topics}
                     if not all(math.isfinite(value) for value in raw.values()):
@@ -71,8 +84,19 @@ class OptimizationValueManager:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     missing = [name for name in self.topics
-                               if name not in self.values or self.values[name][1] <= after]
-                    raise TimeoutError(f'No fresh post-movement data from: {missing}')
+                               if not self._is_fresh(name, after, after_stamp_ns)]
+                    stale = [name for name in missing
+                             if name in self.values and self.values[name][2] > after]
+                    message = f'No fresh post-movement data from: {missing}'
+                    if stale:
+                        message += (
+                            f'; {stale} received messages whose header stamps predate the '
+                            'movement: check the publisher clock and use_sim_time')
+                    else:
+                        message += (
+                            '; topics must publish '
+                            'active_alignment_interfaces/msg/Float64Stamped')
+                    raise TimeoutError(message)
                 self.condition.wait(min(0.05, remaining))
 
     def get_eval_value(self, wait_for_update_sec=5, check_for_new_values=False):

@@ -249,10 +249,12 @@ Every evaluation waits for trajectory success, measured joint positions within
 the next evaluation waits for a newly received sample from each topic. A nonzero
 settling time moves that freshness boundary later. `general.measurement_timeout`
 is the maximum wait, not a sleep before reading a cached value.
-Timeouts and non-finite observations abort the action. Float32 messages do not
-carry acquisition timestamps, so freshness means local receipt after settling;
-sensors with internal buffering should publish appropriately or use a future
-stamped interface for stronger acquisition-time guarantees.
+Timeouts and non-finite observations abort the action. Objective topics publish
+`active_alignment_interfaces/msg/Float64Stamped`; a sample counts only if it is
+received after settling **and** its header stamp (the acquisition time, ROS
+clock) is later than that boundary. A reading taken during motion but delivered
+late is therefore rejected. Publishers must stamp with the acquisition time on
+the same clock as the optimizer, including `use_sim_time`.
 
 On success, the robot is moved back to the best observed position and that movement
 is verified. `final_eval_value` uses the raw topic measurements from the historical

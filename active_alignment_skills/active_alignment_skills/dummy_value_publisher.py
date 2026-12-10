@@ -6,7 +6,7 @@ import rclpy
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from std_msgs.msg import Float32
+from active_alignment_interfaces.msg import Float64Stamped
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -58,7 +58,7 @@ class MultiFrameDeviationNode(Node):
             self.publishers_by_pair[pair.name] = {}
             for topic in OpticalPolicy.TOPICS:
                 topic_name = f'{pair.name}/{topic}'
-                publisher = self.create_publisher(Float32, topic_name, 10)
+                publisher = self.create_publisher(Float64Stamped, topic_name, 10)
                 self.publishers_by_pair[pair.name][topic] = publisher
 
         period = 1.0 / self.settings['publish_rate']
@@ -121,8 +121,12 @@ class MultiFrameDeviationNode(Node):
             with self.policy_lock:
                 measurements = self.policy.evaluate(position, quaternion)
 
+            # Stamp with the computation time: the pose used is the latest one in TF.
+            stamp = self.get_clock().now().to_msg()
             for topic, value in measurements.items():
-                message = Float32(data=float(value))
+                message = Float64Stamped()
+                message.header.stamp = stamp
+                message.data = float(value)
                 self.publishers_by_pair[pair.name][topic].publish(message)
 
 
