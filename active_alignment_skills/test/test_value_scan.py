@@ -37,3 +37,16 @@ def test_zero_width_is_one_unique_position():
     axis = scan_axis(0, 10, 10, 4, 'prismatic', -1, 1)
     assert len(axis) == 1
     assert axis[0] == pytest.approx((10, 10e-6))
+
+
+def test_continuous_joint_has_no_physical_limits():
+    # Continuous joints accept any offset, whatever limits are passed in.
+    for limits in ((0, 0), (float('-inf'), float('inf')), (float('nan'), float('nan'))):
+        axis = scan_axis(0, -3600, 3600, 2, 'continuous', *limits)
+        assert [offset for offset, _ in axis] == [-3600, 0, 3600]
+        assert axis[-1][1] == pytest.approx(20 * math.pi)
+
+
+def test_revolute_joint_still_checks_limits():
+    with pytest.raises(ValueError, match='exceeds the physical joint limits'):
+        scan_axis(0, 1, 1, 1, 'revolute', 0, 0, joint_name='Locked')

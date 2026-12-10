@@ -39,7 +39,7 @@ class ValueScanNode(Node):
     def __init__(self):
         super().__init__('value_scan_node')
         defaults = {
-            'movement_time': 1.0, 'settling_time': 0.2,
+            'movement_time': 1.0, 'settling_time': 0.2, 'reach_timeout': 10.0,
             'measurement_timeout': 5.0, 'trajectory_timeout': 30.0,
             'service_timeout': 5.0, 'joint_state_timeout': 5.0,
             'position_tolerance_m': 1e-6, 'position_tolerance_rad': 1e-3,
@@ -95,39 +95,72 @@ class ValueScanNode(Node):
 
     def accept(self, goal):
         try:
-            if not goal.topic_name or not goal.joints:
-                raise ValueError('A topic and at least one joint are required.')
+            if not goal.topic_name:
+                raise ValueError('topic_name is empty; a value topic is required.')
+            if not goal.joints:
+                raise ValueError('joints is empty; at least one joint is required.')
             self.resolve_topic_name(goal.topic_name)
             names = [j.joint_name for j in goal.joints]
-            if any(not name for name in names) or len(set(names)) != len(names):
-                raise ValueError('Joint names must be nonempty and unique.')
+            if any(not name for name in names):
+                raise ValueError(f'Joint names must be nonempty, got {names}.')
+            duplicates = sorted({name for name in names if names.count(name) > 1})
+            if duplicates:
+                raise ValueError(f'Joint names must be unique; duplicated: {duplicates}.')
             count = 1
             for spec in goal.joints:
-                if (spec.increment < 1 or
-                        not math.isfinite(spec.lower_limit_um_deg) or
-                        not math.isfinite(spec.upper_limit_um_deg) or
-                        spec.lower_limit_um_deg > spec.upper_limit_um_deg):
-                    raise ValueError('Invalid scan limits or increment.')
-                count *= (1 if spec.lower_limit_um_deg == spec.upper_limit_um_deg
-                          else spec.increment + 1)
+                prefix = f"Joint '{spec.joint_name}':"
+                if spec.increment < 1:
+                    raise ValueError(
+                        f'{prefix} increment must be >= 1 (number of steps between '
+                        f'the limits), got {spec.increment}.')
+                if not (math.isfinite(spec.lower_limit_um_deg)
+                        and math.isfinite(spec.upper_limit_um_deg)):
+                    raise ValueError(
+                        f'{prefix} scan limits must be finite, got '
+                        f'lower_limit_um_deg={spec.lower_limit_um_deg}, '
+                        f'upper_limit_um_deg={spec.upper_limit_um_deg}.')
+                lower, upper = self.scan_range(spec)
+                count *= 1 if lower == upper else spec.increment + 1
             if count > self.param('max_scan_points'):
-                raise ValueError(f'Scan has {count} points; exceeds max_scan_points.')
-            for name in ('movement_time', 'measurement_timeout', 'trajectory_timeout',
+                raise ValueError(
+                    f'Scan has {count} points, which exceeds max_scan_points '
+                    f"({self.param('max_scan_points')}).")
+            for name in ('movement_time', 'reach_timeout', 'measurement_timeout',
+                         'trajectory_timeout',
                          'service_timeout', 'joint_state_timeout',
                          'position_tolerance_m', 'position_tolerance_rad'):
                 if not math.isfinite(self.param(name)) or self.param(name) <= 0:
-                    raise ValueError(f'{name} must be finite and positive.')
-            if (not math.isfinite(self.param('settling_time')) or
-                    self.param('settling_time') < 0 or self.param('samples_per_position') < 1):
-                raise ValueError('Invalid settling time or samples_per_position.')
+                    raise ValueError(
+                        f'Parameter {name} must be finite and positive, '
+                        f'got {self.param(name)}.')
+            settling_time = self.param('settling_time')
+            if not math.isfinite(settling_time) or settling_time < 0:
+                raise ValueError(
+                    f'Parameter settling_time must be finite and >= 0, got {settling_time}.')
+            if self.param('samples_per_position') < 1:
+                raise ValueError(
+                    'Parameter samples_per_position must be >= 1, '
+                    f"got {self.param('samples_per_position')}.")
         except Exception as exc:
-            self.get_logger().error(str(exc))
+            self.get_logger().error(f'Rejected scan goal: {exc}')
             return GoalResponse.REJECT
         with self.lock:
-            if self.busy or self.motion_uncertain:
+            if self.busy:
+                self.get_logger().error(
+                    'Rejected scan goal: another scan is still running.')
+                return GoalResponse.REJECT
+            if self.motion_uncertain:
+                self.get_logger().error(
+                    'Rejected scan goal: the robot position is uncertain after an '
+                    'earlier failed or interrupted motion.')
                 return GoalResponse.REJECT
             self.busy = True
         return GoalResponse.ACCEPT
+
+    @staticmethod
+    def scan_range(spec):
+        """Limits are distances: lower below and upper above the initial position."""
+        return -abs(spec.lower_limit_um_deg), abs(spec.upper_limit_um_deg)
 
     @staticmethod
     def check_cancel(handle):
@@ -206,8 +239,9 @@ class ValueScanNode(Node):
             joint_type = self.fetcher.get_joint_type(spec.joint_name)
             joint_types[spec.joint_name] = joint_type
             initial = snapshot[spec.joint_name]
-            axis = scan_axis(initial, spec.lower_limit_um_deg, spec.upper_limit_um_deg,
-                             spec.increment, joint_type, info['lower'], info['upper'])
+            lower, upper = self.scan_range(spec)
+            axis = scan_axis(initial, lower, upper, spec.increment, joint_type, info['lower'], info['upper'],
+                             joint_name=spec.joint_name)
             axes.append(axis)
             msg = JointAlign()
             msg.joint_name = spec.joint_name
@@ -282,15 +316,33 @@ class ValueScanNode(Node):
                 await self.wait_future(result_future, self.param('trajectory_timeout'))
                 self.motion_uncertain = False
                 raise
-        # Verify all controller joints, including those held fixed.
+        # Verify all controller joints, including those held fixed. Joint states can
+        # lag behind the trajectory result, so poll until reach_timeout expires.
         targets = manager.get_all_joint_states()
-        actual = self.joint_positions(targets)
-        for name, target in targets.items():
-            joint_type = self.fetcher.get_joint_type(name)
-            tolerance = self.param('position_tolerance_m' if joint_type == 'prismatic'
-                                   else 'position_tolerance_rad')
-            if abs(actual[name] - target) > tolerance:
-                raise RuntimeError(f'Joint did not reach target: {name}')
+        started = time.monotonic()
+        deadline = started + self.param('reach_timeout')
+        while True:
+            actual = self.joint_positions(targets)
+            missed = []
+            for name, target in targets.items():
+                joint_type = self.fetcher.get_joint_type(name)
+                tolerance = self.param('position_tolerance_m' if joint_type == 'prismatic'
+                                       else 'position_tolerance_rad')
+                if abs(actual[name] - target) > tolerance:
+                    missed.append(f'{name} (target {target:.9g}, actual {actual[name]:.9g}, '
+                                  f'tolerance {tolerance:g})')
+            if not missed:
+                waited = time.monotonic() - started
+                if waited > 0.1:
+                    self.get_logger().info(
+                        f'Joints settled {waited:.2f} s after the trajectory finished.')
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"Joint did not reach target within reach_timeout "
+                    f"({self.param('reach_timeout')} s): {'; '.join(missed)}")
+            self.check_cancel(handle)
+            await self.pause(0.02)
 
     def feedback(self, handle, value):
         msg = RecordValueProfile.Feedback()
@@ -329,11 +381,12 @@ class ValueScanNode(Node):
                     'joint_name': s.joint_name,
                     'lower_limit_um_deg': s.lower_limit_um_deg,
                     'upper_limit_um_deg': s.upper_limit_um_deg,
+                    'scan_offsets_um_deg': list(self.scan_range(s)),
                     'increment': s.increment, 'joint_type': joint_types[s.joint_name],
                     'offset_unit': 'um' if joint_types[s.joint_name] == 'prismatic' else 'deg',
                 } for s in goal.joints],
                 'parameters': {name: self.param(name) for name in (
-                    'movement_time', 'settling_time', 'samples_per_position',
+                    'movement_time', 'reach_timeout', 'settling_time', 'samples_per_position',
                     'measurement_timeout', 'position_tolerance_m', 'position_tolerance_rad')},
             })
             self.write_metadata(directory, metadata)
@@ -356,8 +409,7 @@ class ValueScanNode(Node):
             with self.lock:
                 self._active_collector = (goal.topic_name, on_value)
             if goal.topic_name not in self._measurement_subscriptions:
-                # Retain subscriptions until shutdown: destroying entities while a
-                # multithreaded Humble executor spins can invalidate its wait set.
+                # Removed again when the scan ends, whatever the outcome.
                 topic = goal.topic_name
                 self._measurement_subscriptions[topic] = self.create_subscription(
                     Float64Stamped, topic, lambda msg: self._dispatch_value(topic, msg),
@@ -371,6 +423,7 @@ class ValueScanNode(Node):
                 writer = csv.writer(stream)
                 writer.writerow(columns)
                 stream.flush()
+                scan_started = time.monotonic()
                 for index, combination in enumerate(itertools.product(*axes)):
                     self.check_cancel(handle)
                     manager.set_joint_states(dict(zip(names, [entry[1] for entry in combination])))
@@ -404,12 +457,15 @@ class ValueScanNode(Node):
                     stream.flush()
                     result.recorded_points += 1
                     self.feedback(handle, result.recorded_points / (total + 1))
+                    self.log_progress(result.recorded_points, total, names, combination,
+                                      batch, time.monotonic() - scan_started)
         except Exception as exc:
             failure = exc
             self.get_logger().error(str(exc))
         finally:
             with self.lock:
                 self._active_collector = None
+            self.drop_measurement_subscription(handle.request.topic_name)
             if moved and manager is not None:
                 try:
                     if self.motion_uncertain:
@@ -464,6 +520,33 @@ class ValueScanNode(Node):
         else:
             handle.abort()
         return result
+
+    def drop_measurement_subscription(self, topic):
+        subscription = self._measurement_subscriptions.pop(topic, None)
+        if subscription is None:
+            return
+        try:
+            self.destroy_subscription(subscription)
+        except Exception as exc:
+            self.get_logger().error(f'Failed to remove subscription to {topic}: {exc}')
+
+    def log_progress(self, done, total, names, combination, batch, elapsed):
+        offsets = ', '.join(
+            f'{name}={offset:g}' for name, (offset, _) in zip(names, combination))
+        values = [value for _, _, value in batch]
+        value = values[0] if len(values) == 1 else sum(values) / len(values)
+        remaining = elapsed / done * (total - done)
+        self.get_logger().info(
+            f'Point {done}/{total} ({100.0 * done / total:.1f} %): {offsets} -> '
+            f'value {value:.6g}{" (mean)" if len(values) > 1 else ""} | '
+            f'elapsed {self.format_duration(elapsed)}, '
+            f'remaining ~{self.format_duration(remaining)}')
+
+    @staticmethod
+    def format_duration(seconds):
+        minutes, seconds = divmod(int(round(seconds)), 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours}:{minutes:02d}:{seconds:02d}'
 
     @staticmethod
     def write_metadata(directory, metadata):

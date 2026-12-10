@@ -1,5 +1,6 @@
 """Exercise the real scan action against simulated ROS controllers and sensors."""
 
+import pathlib
 import csv
 import itertools
 import json
@@ -223,6 +224,7 @@ def test_cancellation_restores(system, tmp_path):
     assert result.result().status == 5
     assert not result.result().result.success
     assert robot.positions == {'linear': 0.1, 'angle': 0.2}
+    assert scanner._measurement_subscriptions == {}
 
 
 def test_stale_measurements_are_rejected(system, tmp_path):
@@ -281,7 +283,7 @@ def test_return_failure_still_restores_other_controller(system, tmp_path):
     assert robot.positions['linear'] != 0.1
 
 
-def test_consecutive_goals_reuse_subscription(system, tmp_path):
+def test_consecutive_goals_each_remove_their_subscription(system, tmp_path):
     robot, scanner, client = system
     first = run_goal(client, goal_for(tmp_path))
     second = run_goal(client, goal_for(tmp_path))
@@ -289,5 +291,34 @@ def test_consecutive_goals_reuse_subscription(system, tmp_path):
     assert second.result.success, second.result.message
     assert first.result.result_path != second.result.result_path
     assert second.result.recorded_points == 6
-    assert len(scanner._measurement_subscriptions) == 1
+    assert scanner._measurement_subscriptions == {}
     assert robot.positions == {'linear': 0.1, 'angle': 0.2}
+
+
+def test_failed_scan_removes_subscription_and_next_scan_succeeds(system, tmp_path):
+    robot, scanner, client = system
+    robot.publish_values = False
+    failed = run_goal(client, goal_for(tmp_path))
+    assert not failed.result.success
+    assert scanner._measurement_subscriptions == {}
+    robot.publish_values = True
+    second = run_goal(client, goal_for(tmp_path))
+    assert second.result.success, second.result.message
+    assert scanner._measurement_subscriptions == {}
+
+
+def test_positive_lower_limit_scans_below_initial_position(system, tmp_path):
+    robot, scanner, client = system
+    goal = goal_for(tmp_path)
+    goal.joints[0].lower_limit_um_deg = 10.0
+    goal.joints[0].upper_limit_um_deg = 20.0
+    goal.joints[0].increment = 3
+    goal.joints[1].lower_limit_um_deg = 1.0
+    response = run_goal(client, goal)
+    assert response.result.success, response.result.message
+    assert response.result.recorded_points == 8
+    rows = list(csv.DictReader(
+        (pathlib.Path(response.result.result_path) / 'measurements.csv').open()))
+    offsets = [(float(row['linear_offset_um_deg']), float(row['angle_offset_um_deg']))
+               for row in rows]
+    assert offsets == list(itertools.product([-10, 0, 10, 20], [-1, 1]))

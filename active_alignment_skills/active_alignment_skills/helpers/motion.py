@@ -60,6 +60,7 @@ class RobotMotion:
             raise ValueError('robot_description is unavailable.')
         robot = parse_robot_description(description.values[0].string_value)
         limits = {joint.name: joint.limit for joint in robot.joints if joint.limit is not None}
+        joint_types = {joint.name: joint.type for joint in robot.joints}
         mapping = {}
         controller_joints = {}
         for controller in controllers.controller:
@@ -97,15 +98,26 @@ class RobotMotion:
                 specification = requested[name] if active else JointAlign(joint_name=name)
                 joint = ControllerJoint(active, initial_positions[name], specification)
                 if active:
-                    limit = limits.get(name)
-                    if limit is None or not all(
-                            value is not None and math.isfinite(value)
-                            for value in (limit.lower, limit.upper)):
-                        raise ValueError(f'Finite URDF limits are required for {name}.')
                     if not all(math.isfinite(value) for value in
                                (specification.upper_limit, specification.lower_limit)):
                         raise ValueError(f'Non-finite optimization limits for {name}.')
-                    joint.initialize_joint_limits(limit.upper, limit.lower)
+                    if joint_types.get(name) == 'continuous':
+                        # Continuous joints have no URDF position limits, so the
+                        # requested constraint is the only bound on the search.
+                        if not specification.has_constraint:
+                            raise ValueError(
+                                f'{name} is a continuous joint without URDF limits; '
+                                'set has_constraint with upper_limit/lower_limit to '
+                                'bound the optimization.')
+                        lower, upper = -math.inf, math.inf
+                    else:
+                        limit = limits.get(name)
+                        if limit is None or not all(
+                                value is not None and math.isfinite(value)
+                                for value in (limit.lower, limit.upper)):
+                            raise ValueError(f'Finite URDF limits are required for {name}.')
+                        lower, upper = limit.lower, limit.upper
+                    joint.initialize_joint_limits(upper, lower)
                     debug = joint.get_debug_info()
                     if (debug['upper_joint_optimization_limit']
                             <= debug['lower_joint_optimization_limit']):

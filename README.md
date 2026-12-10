@@ -516,16 +516,19 @@ ros2 run active_alignment_skills value_scan_node
 ```
 
 The `/value_scan_node/record_value_profile` action accepts a list of relative
-joint scans. Limits are signed offsets from a single initial joint-state
+joint scans. Limits are distances from a single initial joint-state
 snapshot: micrometres for prismatic joints and degrees for revolute joints.
-`increment` is the number of equal intervals, not a physical step size. For
-example, `[-10, 20]` with `increment: 3` produces offsets `[-10, 0, 10, 20]`.
-Both endpoints are included; equal limits produce one unique position.
+The sign is ignored: the scan runs from `-|lower_limit_um_deg|` below to
+`+|upper_limit_um_deg|` above the initial position, so `lower: 100, upper: 100`
+scans -100 .. +100. `increment` is the number of equal intervals, not a
+physical step size. For example, `lower: 10, upper: 20` with `increment: 3`
+produces offsets `[-10, 0, 10, 20]`. Both endpoints are included; both limits
+zero produce one position (the joint stays where it is).
 
 ```bash
 ros2 action send_goal /value_scan_node/record_value_profile \
   active_alignment_interfaces/action/RecordValueProfile \
-  "{topic_name: /sensor/value, joints: [{joint_name: linear_joint, lower_limit_um_deg: -10.0, upper_limit_um_deg: 20.0, increment: 3}, {joint_name: rotary_joint, lower_limit_um_deg: -1.0, upper_limit_um_deg: 1.0, increment: 2}], rsap_path: /tmp/my_measurements}" \
+  "{topic_name: /sensor/value, joints: [{joint_name: linear_joint, lower_limit_um_deg: 10.0, upper_limit_um_deg: 20.0, increment: 3}, {joint_name: rotary_joint, lower_limit_um_deg: 1.0, upper_limit_um_deg: 1.0, increment: 2}], rsap_path: /tmp/my_measurements}" \
   --feedback
 ```
 
@@ -578,6 +581,7 @@ Node parameters:
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `movement_time` | 1.0 s | Requested duration per controller trajectory |
+| `reach_timeout` | 10.0 s | Wait after a trajectory finishes for joint states to reach the target |
 | `settling_time` | 0.2 s | Delay after all controllers reach a point |
 | `measurement_timeout` | 5.0 s | Maximum wait for a fresh sample batch |
 | `samples_per_position` | 1 | Measurements collected at each point |

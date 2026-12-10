@@ -61,6 +61,11 @@ class JointLimitFetcher:
         limits = {}
         for joint in self._urdf.joints:
             joint: URDFJoint
+            if joint.type == 'continuous':
+                # URDF continuous joints have no position limits by definition; any
+                # lower/upper attributes are ignored (parsers may report them as 0).
+                limits[joint.name] = (float('-inf'), float('inf'))
+                continue
             if joint.limit:
                 lower = getattr(joint.limit, 'lower', float('nan'))
                 upper = getattr(joint.limit, 'upper', float('nan'))
